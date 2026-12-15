@@ -1,42 +1,138 @@
-![](../../workflows/gds/badge.svg) ![](../../workflows/docs/badge.svg) ![](../../workflows/test/badge.svg) ![](../../workflows/fpga/badge.svg)
+# Cocotb testbench: Move-Only Protocol Emulator
 
-# Tiny Tapeout Verilog Project Template
+This directory contains the cocotb testbench for `tt_um_protocol_emulator`,
+the reprogrammable MOVE-only protocol core described in the project
+architecture. The testbench drives the Tiny Tapeout pins, loads a 16-bit
+instruction program through the boot loader, and checks the resulting GPIO
+behaviour.
 
-- [Read the documentation for project](docs/info.md)
+The architecture uses a 64-word x 16-bit program memory, one 16-bit MOVE
+instruction format, guard-predicated execution, and functional-unit ports
+instead of a conventional register file.
 
-## What is Tiny Tapeout?
+## Architecture and loader pin map
 
-Tiny Tapeout is an educational project that aims to make it easier and cheaper than ever to get your digital and analog designs manufactured on a real chip.
+| Pin | Loader function | Runtime function |
+|-----|-----------------|------------------|
+| `ui_in[0]` | `load_data` | `GPIO.in[0]` |
+| `ui_in[1]` | `load_clk` | `GPIO.in[1]` |
+| `ui_in[2]` | `load_en` | `GPIO.in[2]` |
+| `ui_in[3]` | unused | `GPIO.in[3]`, suggested UART RX |
+| `ui_in[4]` | unused | `GPIO.in[4]`, suggested SPI MISO |
+| `ui_in[5]` | unused | `GPIO.in[5]`, suggested I2C SDA |
+| `ui_in[6]` | unused | `GPIO.in[6]`, suggested I2C SCL |
+| `ui_in[7]` | unused | `GPIO.in[7]` / edge-detect input |
+| `uo_out[7:0]` | unused | `GPIO.out[7:0]` |
+| `uio[7:0]` | unused | GPIO output, output-enable, or input |
 
-To learn more and get started, visit https://tinytapeout.com.
+The loader is active while `ui_in[2]` (`load_en`) is high. The core is held
+at program address zero while loading. Instructions are shifted into
+`ui_in[0]` (`load_data`) MSB-first, with a rising edge on `ui_in[1]`
+(`load_clk`) for every bit. Each completed 16-bit word is written to the next
+program-memory address. A falling edge on `load_en` releases the core and
+starts execution from address zero.
 
-## Set up your Verilog project
+## Instruction format used by the tests
 
-1. Add your Verilog files to the `src` folder.
-2. Edit the [info.yaml](info.yaml) and update information about your project, paying special attention to the `source_files` and `top_module` properties. If you are upgrading an existing Tiny Tapeout project, check out our [online info.yaml migration tool](https://tinytapeout.github.io/tt-yaml-upgrade-tool/).
-3. Edit [docs/info.md](docs/info.md) and add a description of your project.
-4. Adapt the testbench to your design. See [test/README.md](test/README.md) for more information.
+Format M is a 16-bit MOVE with an optional guard:
 
-The GitHub action will automatically build the ASIC files using [LibreLane](https://www.zerotoasiccourse.com/terminology/librelane/).
+```text
+[15]      = 0
+[14:12]   = guard
+[11:7]    = destination port
+[6]       = 1 for immediate
+[5:0]     = immediate value
+```
 
-## Enable GitHub actions to build the results page
+The test program uses destination port `0x0D`, `GPIO.out`:
 
-- [Enabling GitHub Pages](https://tinytapeout.com/faq/#my-github-action-is-failing-on-the-pages-part)
+```text
+0x06FF  # GPIO.out <- 0x3F
+0x0680  # GPIO.out <- 0x00
+```
 
-## Resources
+This is currently a Week 1 RTL subset. The boot loader, 64-word program
+memory, current program counter, GPIO output, and test encodings are modeled;
+the complete timer, shift, counter, edge, host-FIFO, and guard/port
+implementations remain work in progress.
 
-- [FAQ](https://tinytapeout.com/faq/)
-- [Digital design lessons](https://tinytapeout.com/digital_design/)
-- [Learn how semiconductors work](https://tinytapeout.com/siliwiz/)
-- [Join the community](https://tinytapeout.com/discord)
-- [Build your design locally](https://www.tinytapeout.com/guides/local-hardening/)
+## Prerequisites
 
-## What next?
+Install Python 3.12 or newer, Icarus Verilog, Make, cocotb, and pytest.
 
-- [Submit your design to the next shuttle](https://app.tinytapeout.com/).
-- Edit [this README](README.md) and explain your design, how it works, and how to test it.
-- Share your project on your social network of choice:
-  - LinkedIn [#tinytapeout](https://www.linkedin.com/search/results/content/?keywords=%23tinytapeout) [@TinyTapeout](https://www.linkedin.com/company/100708654/)
-  - Mastodon [#tinytapeout](https://chaos.social/tags/tinytapeout) [@matthewvenn](https://chaos.social/@matthewvenn)
-  - X (formerly Twitter) [#tinytapeout](https://twitter.com/hashtag/tinytapeout) [@tinytapeout](https://twitter.com/tinytapeout)
-  - Bluesky [@tinytapeout.com](https://bsky.app/profile/tinytapeout.com)
+On Windows PowerShell:
+
+```powershell
+winget install --exact --id ezwinports.make
+winget install --exact --id Icarus.Verilog
+py -m pip install -r requirements.txt
+```
+
+Restart the terminal after installation so the updated `PATH` is available.
+Open Git Bash if Make reports a missing Unix shell command.
+
+## Run the RTL simulation
+
+From the repository root:
+
+```powershell
+cd test
+make -B
+```
+
+On Windows, if Make cannot find `bash`, `python`, or the Icarus Verilog tools,
+run the test with the same explicit environment used by cocotb:
+
+```powershell
+$env:PATH = "C:\iverilog\bin;C:\Users\$env:USERNAME\AppData\Local\Programs\Python\Python312;C:\Users\$env:USERNAME\AppData\Local\Programs\Python\Python312\Scripts;C:\Program Files\Git\usr\bin;$env:PATH"
+make SHELL='C:/Program Files/Git/bin/bash.exe' PYTHON_BIN=python -B
+```
+
+The Makefile includes `../src/project.v`, `../src/prog_mem.v`, and `tb.v`.
+RTL build output is written to `sim_build/rtl/`; test results are written to
+`results.xml`.
+
+## Run a gate-level simulation
+
+Harden the design first, then copy the final Verilog netlist to:
+
+```text
+test/gate_level_netlist.v
+```
+
+Set `PDK_ROOT` when required for the IHP standard-cell models, then run:
+
+```sh
+make -B GATES=yes
+```
+
+Gate-level build output is written to `sim_build/gl/`.
+
+## Waveforms
+
+The default simulation writes an FST waveform:
+
+```text
+test/tb.fst
+```
+
+View it with GTKWave:
+
+```sh
+gtkwave tb.fst tb.gtkw
+```
+
+Or view it with Surfer:
+
+```sh
+surfer tb.fst
+```
+
+For a VCD waveform instead of FST, update `tb.v` to use
+`$dumpfile("tb.vcd")`, and run:
+
+```sh
+make -B FST=
+```
+
+This generates `tb.vcd` instead of `tb.fst`.
