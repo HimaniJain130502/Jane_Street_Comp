@@ -29,43 +29,31 @@ async def pulse_load_clk(dut, cycles_low=1):
     await ClockCycles(dut.clk, 1)
 
 
-async def shift_word(dut, word: int):
-    for bit in range(15, -1, -1):
-        value = (word >> bit) & 1
+async def shift_frame(dut, frame: int):
+    for bit in range(31, -1, -1):
+        value = (frame >> bit) & 1
         ui = logic_to_int(dut.ui_in.value)
-        ui = (ui & ~(1 << LOAD_DATA)) | (value << LOAD_DATA)
-        ui = ui & ~(1 << LOAD_CLK)
+        ui = (ui & ~(1 << LOAD_DATA) & ~(1 << LOAD_CLK)) | (value << LOAD_DATA)
         dut.ui_in.value = ui & 0xFF
-        await ClockCycles(dut.clk, 1)
+        await ClockCycles(dut.clk, 2)
 
-        ui = logic_to_int(dut.ui_in.value)
         dut.ui_in.value = (ui | (1 << LOAD_CLK)) & 0xFF
-        await ClockCycles(dut.clk, 1)
-
-    ui = logic_to_int(dut.ui_in.value)
-    dut.ui_in.value = ui & ~(1 << LOAD_CLK) & 0xFF
-    await ClockCycles(dut.clk, 1)
+        await ClockCycles(dut.clk, 2)
 
 
 async def load_program(dut, words):
-    # Reset counters via one load_clk pulse while load_en = 0
-    ui = logic_to_int(dut.ui_in.value)
-    dut.ui_in.value = ui & ~(1 << LOAD_EN) & 0xFF
-    await ClockCycles(dut.clk, 1)
-    await pulse_load_clk(dut)
-
-    # Enter load mode
-    ui = logic_to_int(dut.ui_in.value)
-    dut.ui_in.value = (ui | (1 << LOAD_EN)) & 0xFF
+    dut.ui_in.value = 1 << LOAD_EN
     await ClockCycles(dut.clk, 2)
 
-    for w in words:
-        await shift_word(dut, w)
+    # halt, write all 64 words, then run from address 0
+    frames = [0xC0000000]
+    padded = words + [0] * (64 - len(words))
+    frames += [(addr << 16) | word for addr, word in enumerate(padded)]
+    frames += [0xC0000007]
+    for f in frames:
+        await shift_frame(dut, f)
 
-    # Leave load mode (release core). Keep wait minimal so test loop sees first cycles.
-    ui = logic_to_int(dut.ui_in.value)
-    dut.ui_in.value = ui & ~(1 << LOAD_EN) & 0xFF
-    await ClockCycles(dut.clk, 1)
+    dut.ui_in.value = 0
 
 
 @cocotb.test()
@@ -85,8 +73,8 @@ async def test_load_and_run(dut):
     await ClockCycles(dut.clk, 2)
 
     prog = [
-        0x06FF,  # GPIO.out <- 0x3F   (bit 6 = 1)
-        0x06C0,  # GPIO.out <- 0x00   (bit 6 = 1, imm = 0)
+        0x057F,  # mov OUT, 0x3F
+        0x0540,  # mov OUT, 0
     ]
 
     await load_program(dut, prog)
@@ -98,7 +86,7 @@ async def test_load_and_run(dut):
         dut._log.info(f"peek failed: {e}")
 
     seen = []
-    for _ in range(20):
+    for _ in range(140):  # two passes through the 64-word memory
         await ClockCycles(dut.clk, 1)
         value = logic_to_int(dut.uo_out.value)
         if not seen or seen[-1] != value:
