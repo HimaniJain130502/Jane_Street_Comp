@@ -1,32 +1,23 @@
-module prog_mem (
-    input  wire        clk,
-    input  wire        load_en,
-    input  wire        load_clk,
-    input  wire        load_data,
-    input  wire [5:0]  addr,
-    output wire [15:0] data
+`default_nettype none
+// Program memory: 2^AW words x 16 bits, flip-flops, one clock domain.
+// Synchronous write from the loader, combinational read for the core.
+// Not reset: contents are undefined until loaded, so the core stays halted
+// after rst_n until the host sends a RUN command.
+module prog_mem #(
+    parameter AW = 6
+) (
+    input  wire          clk,
+    input  wire          we,
+    input  wire [AW-1:0] waddr,
+    input  wire [15:0]   wdata,
+    input  wire [AW-1:0] raddr,
+    output wire [15:0]   rdata
 );
-    reg [15:0] mem [0:63];
-    reg [15:0] shift_reg;
-    reg [5:0]  wr_addr;
-    reg [3:0]  bit_cnt;
+    reg [15:0] mem [0:(1<<AW)-1];
 
-    always @(posedge load_clk) begin
-        if (!load_en) begin
-            wr_addr   <= 6'd0;
-            bit_cnt   <= 4'd0;
-            shift_reg <= 16'd0;
-        end else begin
-            shift_reg <= {shift_reg[14:0], load_data};
-            if (bit_cnt == 4'd15) begin
-                mem[wr_addr] <= {shift_reg[14:0], load_data};
-                wr_addr <= wr_addr + 6'd1;
-                bit_cnt <= 4'd0;
-            end else begin
-                bit_cnt <= bit_cnt + 4'd1;
-            end
-        end
-    end
+    always @(posedge clk)
+        if (we) mem[waddr] <= wdata;
 
-    assign data = mem[addr];
+    assign rdata = mem[raddr];
 endmodule
+`default_nettype wire

@@ -1,138 +1,61 @@
-# Cocotb testbench: Move-Only Protocol Emulator
+# Move-Only Protocol Emulator
 
-This directory contains the cocotb testbench for `tt_um_protocol_emulator`,
-the reprogrammable MOVE-only protocol core described in the project
-architecture. The testbench drives the Tiny Tapeout pins, loads a 16-bit
-instruction program through the boot loader, and checks the resulting GPIO
-behaviour.
+A reprogrammable protocol chip for Tiny Tapeout (IHP CMOS5L). Its only instruction is a
+guarded `mov`. Timer, counter, shift register, sampler and GPIO hang off numbered ports.
 
-The architecture uses a 64-word x 16-bit program memory, one 16-bit MOVE
-instruction format, guard-predicated execution, and functional-unit ports
-instead of a conventional register file.
+- [docs/isa.md](docs/isa.md): instruction set, timing rules, loader frames, change log
+- [docs/plan.md](docs/plan.md): status and schedule
+- [docs/ai_usage.md](docs/ai_usage.md): AI disclosure
 
-## Architecture and loader pin map
+| File | Contents |
+|---|---|
+| `src/project.v` | pins, input synchronisers, wiring |
+| `src/loader.v` | serial loader, run/halt |
+| `src/prog_mem.v` | 64 x 16 program memory |
+| `src/core.v` | PC, decoder, guards, source mux, stall |
+| `src/timer.v` `counter.v` `shift_reg.v` `gpio.v` | functional units |
+| `tools/asm.py` | assembler |
+| `tools/model.py` | cycle-accurate Python model |
+| `examples/` | blink, UART TX, SPI mode 0, I2C write |
 
-| Pin | Loader function | Runtime function |
-|-----|-----------------|------------------|
-| `ui_in[0]` | `load_data` | `GPIO.in[0]` |
-| `ui_in[1]` | `load_clk` | `GPIO.in[1]` |
-| `ui_in[2]` | `load_en` | `GPIO.in[2]` |
-| `ui_in[3]` | unused | `GPIO.in[3]`, suggested UART RX |
-| `ui_in[4]` | unused | `GPIO.in[4]`, suggested SPI MISO |
-| `ui_in[5]` | unused | `GPIO.in[5]`, suggested I2C SDA |
-| `ui_in[6]` | unused | `GPIO.in[6]`, suggested I2C SCL |
-| `ui_in[7]` | unused | `GPIO.in[7]` / edge-detect input |
-| `uo_out[7:0]` | unused | `GPIO.out[7:0]` |
-| `uio[7:0]` | unused | GPIO output, output-enable, or input |
+## Pins
 
-The loader is active while `ui_in[2]` (`load_en`) is high. The core is held
-at program address zero while loading. Instructions are shifted into
-`ui_in[0]` (`load_data`) MSB-first, with a rising edge on `ui_in[1]`
-(`load_clk`) for every bit. Each completed 16-bit word is written to the next
-program-memory address. A falling edge on `load_en` releases the core and
-starts execution from address zero.
+| Pin | Use | Fixed in hardware? |
+|---|---|---|
+| `ui[0]` `ui[1]` `ui[2]` | `LD_DATA`, `LD_CLK`, `LD_EN` | yes |
+| `ui[3]` | UART RX | no |
+| `ui[4]` | SPI MISO | no |
+| `ui[7:5]` | general inputs | no |
+| `uo[0]` `uo[1]` `uo[2]` `uo[3]` | SPI MOSI, SCK, CS0_n, CS1_n | no |
+| `uo[4]` | UART TX | no |
+| `uo[5]` | general output, scope trigger | no |
+| `uo[7:6]` | general outputs, slow signals | no |
+| `uio[2]` `uio[3]` | I2C SCL, SDA (open drain) | no |
+| `uio[0]` `uio[1]` `uio[6:4]` | general I/O | no |
+| `uio[7]` | reserved for `LD_DOUT`, held as an input | yes |
 
-## Instruction format used by the tests
+Guarded immediates are 6 bits wide, so they reach pins 0 to 5 only. Keep timing-critical
+signals there.
 
-Format M is a 16-bit MOVE with an optional guard:
+## Run the tests
 
-```text
-[15]      = 0
-[14:12]   = guard
-[11:7]    = destination port
-[6]       = 1 for immediate
-[5:0]     = immediate value
+Needs Icarus Verilog, Make and Python 3.11 or newer.
+
+```sh
+pip install -r test/requirements.txt
+python test/unit/run_units.py            # each module alone
+python -m pytest test/unit/test_asm.py   # assembler
+cd test && make -B                       # whole chip
 ```
 
-The test program uses destination port `0x0D`, `GPIO.out`:
+`make -B LOCKSTEP=200 SEED=1` runs a longer random comparison of the chip with the Python
+model. `make -B GATES=yes` uses `test/gate_level_netlist.v` and needs `PDK_ROOT`.
 
-```text
-0x06FF  # GPIO.out <- 0x3F
-0x0680  # GPIO.out <- 0x00
-```
-
-This is currently a Week 1 RTL subset. The boot loader, 64-word program
-memory, current program counter, GPIO output, and test encodings are modeled;
-the complete timer, shift, counter, edge, host-FIFO, and guard/port
-implementations remain work in progress.
-
-## Prerequisites
-
-Install Python 3.12 or newer, Icarus Verilog, Make, cocotb, and pytest.
-
-On Windows PowerShell:
+On Windows, if Make cannot find its tools:
 
 ```powershell
-winget install --exact --id ezwinports.make
-winget install --exact --id Icarus.Verilog
-py -m pip install -r requirements.txt
-```
-
-Restart the terminal after installation so the updated `PATH` is available.
-Open Git Bash if Make reports a missing Unix shell command.
-
-## Run the RTL simulation
-
-From the repository root:
-
-```powershell
-cd test
-make -B
-```
-
-On Windows, if Make cannot find `bash`, `python`, or the Icarus Verilog tools,
-run the test with the same explicit environment used by cocotb:
-
-```powershell
-$env:PATH = "C:\iverilog\bin;C:\Users\$env:USERNAME\AppData\Local\Programs\Python\Python312;C:\Users\$env:USERNAME\AppData\Local\Programs\Python\Python312\Scripts;C:\Program Files\Git\usr\bin;$env:PATH"
+$env:PATH = "C:\iverilog\bin;C:\Program Files\Git\usr\bin;$env:PATH"
 make SHELL='C:/Program Files/Git/bin/bash.exe' PYTHON_BIN=python -B
 ```
 
-The Makefile includes `../src/project.v`, `../src/prog_mem.v`, and `tb.v`.
-RTL build output is written to `sim_build/rtl/`; test results are written to
-`results.xml`.
-
-## Run a gate-level simulation
-
-Harden the design first, then copy the final Verilog netlist to:
-
-```text
-test/gate_level_netlist.v
-```
-
-Set `PDK_ROOT` when required for the IHP standard-cell models, then run:
-
-```sh
-make -B GATES=yes
-```
-
-Gate-level build output is written to `sim_build/gl/`.
-
-## Waveforms
-
-The default simulation writes an FST waveform:
-
-```text
-test/tb.fst
-```
-
-View it with GTKWave:
-
-```sh
-gtkwave tb.fst tb.gtkw
-```
-
-Or view it with Surfer:
-
-```sh
-surfer tb.fst
-```
-
-For a VCD waveform instead of FST, update `tb.v` to use
-`$dumpfile("tb.vcd")`, and run:
-
-```sh
-make -B FST=
-```
-
-This generates `tb.vcd` instead of `tb.fst`.
+View waveforms with `gtkwave tb.fst tb.gtkw`.
