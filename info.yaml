@@ -9,6 +9,12 @@ project:
   source_files:
     - "project.v"
     - "prog_mem.v"
+    - "core.v"
+    - "counter.v"
+    - "gpio.v"
+    - "loader.v"
+    - "shift_reg.v"
+    - "timer.v"
 
 pinout:
   ui[0]: "load_data"
